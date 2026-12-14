@@ -2,7 +2,9 @@ import os
 import subprocess
 import sys
 import json
+import re
 import shutil
+from urllib.parse import urlparse
 from pathlib import Path
 
 # Thử import tkinter để làm Cửa sổ chọn thư mục GUI
@@ -58,11 +60,31 @@ def save_config(target_dir):
 # HÀM TIỆN ÍCH GIT & HỆ THỐNG
 # ==========================================
 def clear_screen():
-    os.system('cls' if os.name == 'nt' else 'clear')
+    subprocess.run(['cmd', '/c', 'cls'] if os.name == 'nt' else ['clear'], shell=False, check=False)
+
+
+_BRANCH_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._/-]*$')
+_SCP_RE = re.compile(r'^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[A-Za-z0-9._~/-]+$')
+_URL_FORBIDDEN = set(' \t\r\n"\'`$;&|<>(){}^\\')
+
+def validate_branch(branch):
+    if not branch or not _BRANCH_RE.fullmatch(branch):
+        return False
+    if '..' in branch or '//' in branch or '@{' in branch:
+        return False
+    return not branch.endswith(('/', '.', '.lock')) and '/.' not in branch
+
+def validate_repo_url(url):
+    if not url or url.startswith('-') or any(c in _URL_FORBIDDEN for c in url):
+        return False
+    if '://' in url:
+        parsed = urlparse(url)
+        return parsed.scheme in ('https', 'http', 'git', 'ssh') and bool(parsed.netloc) and bool(parsed.path.strip('/'))
+    return bool(_SCP_RE.fullmatch(url))
 
 def check_git_installed():
     try:
-        subprocess.run(["git", "--version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+        subprocess.run(["git", "--version"], shell=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
         return True
     except FileNotFoundError:
         return False
@@ -71,9 +93,12 @@ def run_git_cmd(cmd_list, cwd, capture_output=False, show_progress=False, check=
     """
     show_progress=True sẽ để nguyên stdout/stderr để thấy được thanh tải của Git
     """
+    if not isinstance(cmd_list, (list, tuple)) or not cmd_list or not all(isinstance(a, str) for a in cmd_list):
+        return False, "Lệnh Git không hợp lệ (phải là danh sách đối số)."
+    cmd_list = list(cmd_list)
     try:
         if capture_output:
-            result = subprocess.run(cmd_list, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=check)
+            result = subprocess.run(cmd_list, cwd=cwd, shell=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=check)
             return True, result.stdout.strip()
         else:
             print(f"{C_DIM}>> Đang chạy: {' '.join(cmd_list)}{C_RESET}")
@@ -81,7 +106,7 @@ def run_git_cmd(cmd_list, cwd, capture_output=False, show_progress=False, check=
             stderr_target = None if show_progress else subprocess.PIPE
             stdout_target = None if show_progress else subprocess.PIPE
             
-            subprocess.run(cmd_list, cwd=cwd, stdout=stdout_target, stderr=stderr_target, check=check)
+            subprocess.run(cmd_list, cwd=cwd, shell=False, stdout=stdout_target, stderr=stderr_target, check=check)
             return True, ""
     except subprocess.CalledProcessError as e:
         err_msg = e.stderr if e.stderr else str(e)
@@ -161,19 +186,23 @@ def menu_setup(target_dir):
             pause()
         elif choice == '2':
             url = input(">> Nhập URL Github/GitLab: ").strip()
-            if url: run_git_cmd(["git", "clone", "--progress", url, "."], target_dir, show_progress=True)
+            if url and not validate_repo_url(url):
+                print(f"{C_RED}[LỖI] URL không hợp lệ. Chỉ chấp nhận https/http/git/ssh hoặc git@host:path.{C_RESET}")
+            elif url: run_git_cmd(["git", "clone", "--progress", "--", url, "."], target_dir, show_progress=True)
             pause()
         elif choice == '3':
             url = input(">> Nhập URL Origin mới: ").strip()
-            if url: run_git_cmd(["git", "remote", "add", "origin", url], target_dir, show_progress=True)
+            if url and not validate_repo_url(url):
+                print(f"{C_RED}[LỖI] URL không hợp lệ. Chỉ chấp nhận https/http/git/ssh hoặc git@host:path.{C_RESET}")
+            elif url: run_git_cmd(["git", "remote", "add", "origin", url], target_dir, show_progress=True)
             pause()
         elif choice == '4':
             name = input(">> Tên hiển thị (User Name): ").strip()
             email = input(">> Email (User Email): ").strip()
             is_global = input(">> Lưu Global (áp dụng cho toàn máy) hay Local (chỉ mục này)? (g/L): ").strip().lower()
             scope = "--global" if is_global == 'g' else "--local"
-            if name: run_git_cmd(["git", "config", scope, "user.name", f'"{name}"'], target_dir)
-            if email: run_git_cmd(["git", "config", scope, "user.email", f'"{email}"'], target_dir)
+            if name: run_git_cmd(["git", "config", scope, "user.name", name], target_dir)
+            if email: run_git_cmd(["git", "config", scope, "user.email", email], target_dir)
             print(f"{C_GREEN}✅ Đã cập nhật thông tin!{C_RESET}")
             pause()
         elif choice == '0':
@@ -238,27 +267,27 @@ def menu_branching(target_dir):
             pause()
         elif choice == '2':
             bname = input(">> Tên nhánh mới: ").strip()
-            if bname: run_git_cmd(["git", "checkout", "-b", bname], target_dir, show_progress=True)
+            if bname and validate_branch(bname): run_git_cmd(["git", "checkout", "-b", bname], target_dir, show_progress=True)
             pause()
         elif choice == '3':
             bname = input(">> Tên nhánh muốn chuyển tới: ").strip()
-            if bname: run_git_cmd(["git", "checkout", bname], target_dir, show_progress=True)
+            if bname and validate_branch(bname): run_git_cmd(["git", "checkout", bname], target_dir, show_progress=True)
             pause()
         elif choice == '4':
             bname = input(">> Tên nhánh muốn gộp VÀO nhánh hiện tại: ").strip()
-            if bname: run_git_cmd(["git", "merge", bname], target_dir, show_progress=True)
+            if bname and validate_branch(bname): run_git_cmd(["git", "merge", bname], target_dir, show_progress=True)
             pause()
         elif choice == '5':
             bname = input(">> Tên nhánh muốn xóa (local): ").strip()
-            if bname: run_git_cmd(["git", "branch", "-d", bname], target_dir, show_progress=True)
+            if bname and validate_branch(bname): run_git_cmd(["git", "branch", "-d", bname], target_dir, show_progress=True)
             pause()
         elif choice == '6':
             bname = input(">> Nhập tên mới cho nhánh hiện tại: ").strip()
-            if bname: run_git_cmd(["git", "branch", "-m", bname], target_dir, show_progress=True)
+            if bname and validate_branch(bname): run_git_cmd(["git", "branch", "-m", bname], target_dir, show_progress=True)
             pause()
         elif choice == '7':
             bname = input(">> Tên nhánh muốn xóa trên Server: ").strip()
-            if bname: run_git_cmd(["git", "push", "origin", "--delete", bname], target_dir, show_progress=True)
+            if bname and validate_branch(bname): run_git_cmd(["git", "push", "origin", "--delete", bname], target_dir, show_progress=True)
             pause()
         elif choice == '0':
             break
@@ -503,7 +532,7 @@ def main():
             break
 
 if __name__ == "__main__":
-    if os.name == 'nt': os.system('color')
+    if os.name == 'nt': subprocess.run(['cmd', '/c', 'color'], shell=False, check=False)
     try:
         main()
     except KeyboardInterrupt:
